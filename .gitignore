@@ -1,0 +1,10 @@
+# Build output
+build/
+.gradle/
+
+# Diagnostic bundles produced by capture-diagnostics.sh / the repro on a hit
+diagnostics/
+diagnostics-*/
+*.jfr
+classload.log
+jvm.log

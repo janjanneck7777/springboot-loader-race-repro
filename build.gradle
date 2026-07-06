@@ -1,0 +1,61 @@
+plugins {
+    id "java"
+    id "org.springframework.boot" version "4.0.6"
+}
+
+group = "io.github.springboot.loaderrace"
+version = "0.0.1"
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // mongodb-driver-sync pulls in mongodb-driver-core and bson transitively -
+    // these are exactly the jars affected by the Spring Boot 4 nested-jar
+    // loader race.
+    implementation "org.mongodb:mongodb-driver-sync:5.8.0"
+
+    // Elastic APM agent. This repro attaches the agent at runtime from within
+    // main() via ElasticApmAttacher.attach(), just before the Mongo client (and
+    // its cluster-monitor threads) start. The agent instruments via
+    // invokedynamic; its IndyBootstrap/PackageScanner opens the application jar
+    // a second time via jdk.nio.zipfs (java.nio.file.FileSystems.newFileSystem),
+    // and that concurrent second reader of the same jar is what turns the latent
+    // Spring Boot 4 nested-jar loader race into an actual "ZipFile closed"
+    // failure. apm-agent-attach provides ElasticApmAttacher; it pulls in the
+    // self-contained elastic-apm-agent jar it attaches.
+    implementation "co.elastic.apm:apm-agent-attach:1.56.0"
+
+    // Without an SLF4J binding, the driver disables its own logging entirely
+    // (Loggers.shouldUseSLF4J() -> false), so the "stopped working" message
+    // that the cluster-monitor thread logs on failure would never be emitted
+    // anywhere we could observe it. slf4j-simple makes the driver log to
+    // stderr, which LoaderRaceReproMain captures to detect the race.
+    implementation "org.slf4j:slf4j-simple:2.0.16"
+}
+
+// No real HTTP/servlet code here, no `application` plugin needed - the fat
+// jar only exists to be loaded via Spring Boot's real JarLauncher/nested-jar
+// mechanism, exactly like a typical production Spring Boot fat jar.
+jar.enabled = false
+
+// Build the "buggy" jar by default (no requiresUnpack), and the "fixed" jar
+// via `-Punpack=true` (the requiresUnpack workaround), so the two variants can
+// be compared head-to-head.
+bootJar {
+    mainClass = "repro.LoaderRaceReproMain"
+    archiveFileName = "loader-race-repro-${project.hasProperty('unpack') ? 'fixed' : 'buggy'}.jar"
+
+    if (project.hasProperty('unpack')) {
+        requiresUnpack("**/mongodb-driver-core-*.jar")
+        requiresUnpack("**/mongodb-driver-sync-*.jar")
+        requiresUnpack("**/bson-*.jar")
+        requiresUnpack("**/bson-record-codec-*.jar")
+    }
+}
